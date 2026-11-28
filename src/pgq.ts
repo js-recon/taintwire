@@ -42,6 +42,12 @@ export interface PGSelector {
      * col, kind, text`.
      */
     confinements?: PGCypher[];
+    /**
+     * What makes a finding of this selector moot: queries run once per finding, like `interceptors` and with the same
+     * parameters, and any row drops the finding (a sink only in a legacy-browser fallback, a flow through an
+     * obfuscator's dispatch helper). Each must `RETURN id, file, line, col, kind, text`.
+     */
+    exclusions?: PGCypher[];
 }
 
 /** A rule: its findings are the rows of the `return` selectors. */
@@ -148,6 +154,7 @@ export function validatePgq(input: unknown): string[] {
         for (const [key, allowed] of [
             ["interceptors", INTERCEPTOR_PARAMS],
             ["confinements", CONFINEMENT_PARAMS],
+            ["exclusions", INTERCEPTOR_PARAMS],
         ] as const) {
             const list = sel[key];
             if (list === undefined) continue;
@@ -206,6 +213,7 @@ export async function checkPgqCypher(graph: PookieGraph, rules: PGRule[]): Promi
         for (const c of cyphers(s)) await check(c, at);
         for (const [i, c] of (s.interceptors ?? []).entries()) await check(c, `${at}.interceptors[${i}]`);
         for (const [i, c] of (s.confinements ?? []).entries()) await check(c, `${at}.confinements[${i}]`);
+        for (const [i, c] of (s.exclusions ?? []).entries()) await check(c, `${at}.exclusions[${i}]`);
         for (const [k, d] of Object.entries(s.uses ?? {})) await visit(d, `${at}.uses.${k}`);
         for (const f of froms(s)) await visit(f, `${at}.from`);
     };
@@ -467,6 +475,8 @@ export async function runPgq(
                 const s = asSelector(r);
                 for (const m of await evaluate(s)) {
                     if (seen.has(m.row.id)) continue;
+                    // an excluded flow drops only this source; another source may still reach the sink
+                    if (m.source && s.exclusions?.length && (await intercept(s.exclusions, m.row.id, m.source.id)).length) continue;
                     seen.add(m.row.id);
                     const interceptors =
                         m.source && s.interceptors?.length ? await intercept(s.interceptors, m.row.id, m.source.id) : [];

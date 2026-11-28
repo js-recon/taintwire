@@ -196,6 +196,23 @@ RETURN n.id AS id, 'sanitizer' AS kind, 'number' AS text, ${AT}`,
         expect(byLine[4]).toBeUndefined(); // Number(h) is in $flow but not on this path
     });
 
+    test("exclusions drop the findings they return a row for, per source", async () => {
+        const code = `var h = location.hash;
+if (window.legacy) { document.body.innerHTML = h; }
+document.body.innerHTML = location.search;`;
+        const legacyOnly: PGCypher = {
+            query: `MATCH (k) WHERE k.id = $sink
+MATCH (n:IfStatement)-[:SON {key: 'consequent'}]->(b) WHERE b.file = k.file AND b.startOffset <= k.startOffset AND b.endOffset >= k.endOffset
+RETURN n.id AS id, 'env' AS kind, 'legacy only' AS text, ${AT}`,
+        };
+        const { findings, errors } = await run(code, [rule({ exclusions: [legacyOnly] })]);
+        expect(errors).toEqual([]);
+        expect(findings.map((f) => f.line)).toEqual([3]);
+        expect(taintwire.validatePgq(rule({ exclusions: [{ query: "MATCH (n) WHERE n.id = $nope RETURN n" }] }))).toEqual([
+            "url_html.return[0].exclusions[0]: $nope isn't one of $sink, $source, $flow, $found, $path",
+        ]);
+    });
+
     test("confinements get the deep $flow and the ordered source-to-sink $path", async () => {
         // a template on the path, past two opaque steps (the lenient interceptor $flow stops before p.get)
         const code = `const p = new URLSearchParams(location.search), t = p.get("q");
