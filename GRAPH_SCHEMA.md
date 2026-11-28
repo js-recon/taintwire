@@ -134,7 +134,7 @@ Operation -[:WRITES {access, access_signature}]-> Identifier(binding)
 - Compound and update operations both read and write.
 - Property writes (`obj.p = v`) write no binding. They read `obj`.
 
-### Value flow (semantic, flow-insensitive)
+### Value flow (semantic; flow-sensitive only for straight-line local writes)
 
 ```text
 ValueNode -[:FLOWS_TO]-> ValueNode
@@ -144,15 +144,25 @@ These edges have no properties. Kinds of edge:
 
 | Edge | Meaning |
 | --- | --- |
-| binding to each resolved read occurrence | `x:decl -> x` |
+| binding to each resolved read occurrence | `x:decl -> x`, unless a straight-line write reaches the read (below) |
+| a straight-line write to the reads after it | `AssignmentExpression(x = v) -> x`, `v -> x` for `var x = v` (below) |
 | operand to expression | `BinaryExpression`, `LogicalExpression`, `UnaryExpression` except `void`/`delete`, `TemplateLiteral`, the last element of a `SequenceExpression`, both branches of `ConditionalExpression` (never the test), the `expression` of TS value wrappers |
 | value to `ReturnStatement` | its argument |
 | right side to `AssignmentExpression` | the left side too, if compound |
 | an `AssignmentExpression` or `UpdateExpression` to its Identifier target's binding | |
 | initialiser or default to the binding | only for a plain-Identifier target |
 
-The model is flow-insensitive: every write of a binding reaches every read, so cycles (`x = x + 1`) are expected.
-Use `ACYCLIC`, `TRAIL` or `SHORTEST` with a bound.
+The model is flow-insensitive except for one case: every write of a binding reaches every read, so cycles
+(`x = x + 1`) are expected. Use `ACYCLIC`, `TRAIL` or `SHORTEST` with a bound.
+
+**Reaching definitions for straight-line local writes.** For a binding of a function scope that no nested function reads
+or writes, and that has two values to tell apart (two writes, or a parameter and a write), a write is *precise* when it
+runs unconditionally in the function body itself: a statement, an element of a comma sequence, the right side of another
+assignment, an `if`/`return`/`throw` test, or a `var`/`let`/`const` initialiser. A precise write flows to the reads after
+it up to the next precise write, not to the binding. A read is fed by the last precise write that ends before it starts,
+plus the binding when there is none or an imprecise write (in a branch, a loop, a `try`, a default, `++`) comes after
+that write. A read inside the write's own right side (`t = f(t)`) is fed by what came before, not by that write.
+Parameters' arguments (`ARGUMENT_TO`) and every imprecise write still go through the binding.
 
 **Partial.** There is no flow through property reads, destructuring, for-of/for-in elements, object or array literal
 contents, spread, `await`, `yield`, `new`, tagged templates, or unresolved calls.
