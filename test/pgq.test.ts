@@ -180,6 +180,22 @@ if (window.debug) { document.body.innerHTML = location.search; }`;
         expect(byLine[3]).toBeUndefined(); // window.debug doesn't read the taint
     });
 
+    test("interceptors get $path when a query names it: a call only counts when it is on the way to the sink", async () => {
+        const code = `var h = location.hash, n = Number(h);
+document.body.innerHTML = n;
+document.title = String(h);
+document.body.innerHTML = h;`;
+        const onPath: PGCypher = {
+            query: `MATCH (n:CallExpression)-[:SON {key: 'callee'}]->(f:Identifier) WHERE n.id IN $path AND f.name = 'Number'
+RETURN n.id AS id, 'sanitizer' AS kind, 'number' AS text, ${AT}`,
+        };
+        const { findings, errors } = await run(code, [rule({ interceptors: [onPath] })]);
+        expect(errors).toEqual([]);
+        const byLine = Object.fromEntries(findings.map((f) => [f.line, f.interceptors?.map((i) => `${i.kind} ${i.text}`)]));
+        expect(byLine[2]).toEqual(["sanitizer number"]);
+        expect(byLine[4]).toBeUndefined(); // Number(h) is in $flow but not on this path
+    });
+
     test("confinements get the deep $flow and the ordered source-to-sink $path", async () => {
         // a template on the path, past two opaque steps (the lenient interceptor $flow stops before p.get)
         const code = `const p = new URLSearchParams(location.search), t = p.get("q");
@@ -214,7 +230,7 @@ RETURN n.id AS id, n.type AS kind, cast(list_position($path, n.id), 'STRING') + 
     test("validatePgq checks a selector's interceptor queries and their parameters", () => {
         expect(taintwire.validatePgq(rule({ interceptors: [guard] }))).toEqual([]);
         expect(taintwire.validatePgq(rule({ interceptors: [{ query: "MATCH (n) WHERE n.id = $nope RETURN n" }] }))).toEqual([
-            "url_html.return[0].interceptors[0]: $nope isn't one of $sink, $source, $flow, $found",
+            "url_html.return[0].interceptors[0]: $nope isn't one of $sink, $source, $flow, $found, $path",
         ]);
         expect(taintwire.validatePgq(rule({ interceptors: {} as never }))).toEqual([
             "url_html.return[0].interceptors: expected a list of PGCypher",
