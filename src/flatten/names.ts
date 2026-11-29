@@ -81,31 +81,34 @@ export type Names = ReturnType<typeof resolveNames>;
 
 /**
  * Reaching definitions for a function's local bindings, so a read sees the value the binding holds at that point and
- * not every value it ever gets (`t = f(t)`; a string later replaced by a function). Only straight-line writes are
- * precise: an assignment (or a declarator's initializer) that runs unconditionally in the function body itself, as a
- * statement, an element of a comma sequence, the right side of another assignment, or an if/return/throw test. Writes
- * in branches, loops, try blocks or nested functions, defaults and ++/-- stay merged in the binding's declaration, as
- * before; so do bindings of the global or module scope and bindings a nested function reads or writes.
+ * not every value it ever gets (`t = f(t)`; a string later replaced by a function). A write is precise when it runs
+ * unconditionally within a block of the function (`{ ... }`, the body included): it is a statement of that block, an
+ * element of a comma sequence, the right side of another assignment, an if/return/throw test, or a declaration's
+ * initializer. Bindings of the global or module scope, bindings a nested function reads or writes, and bindings with a
+ * single value (one write and no parameter) keep the merged model: every write flows to the declaration, which flows to
+ * every read.
  *
- * A precise write W feeds only the reads after it up to the next precise write, and not the declaration. A read gets
- * the last precise write that ends before it starts, plus the declaration when no precise write comes before it or an
- * imprecise write comes after that one (a loop or branch may have changed the value). A read inside W's own right side
- * comes before W ends, so W never feeds it. The function body runs top to bottom once per call, so a read before
- * every precise write can't see any of them: the declaration (parameters, imprecise writes) is all it gets.
+ * A precise write W reaches the reads inside its block that start after it ends: control can't get there without
+ * passing W. A read gets the last such write W*, plus the declaration when another write may come between: one that
+ * ends after W* and starts before the read, or one later in a loop around the read. Every write still flows to the
+ * declaration, except a precise write in the function body itself: the body runs once per call, so a read before it
+ * can't see it and every read after it is reached directly. A read inside W's own right side comes before W ends, so
+ * W never feeds it.
  *
- * Returns the precise stored values (the AssignmentExpression or the initializer) and, per read, its feeding nodes.
+ * Returns the stored values that skip the declaration and, per read, the nodes that feed it.
  */
 function reachingDefs(w: Walk, binding: (t: Node) => Node | undefined, readsOf: Map<Node, Node[]>, scopeOfUse: Map<Node, string | undefined>) {
     const { f, declScope, parentScope, parentOf, scopeOwner, scopes } = w;
     const kindOf = new Map(scopes.map((s) => [s.id!, s.kind]));
+    const LOOPS = new Set(["ForStatement", "WhileStatement", "DoWhileStatement", "ForInStatement", "ForOfStatement"]);
     const precise = new Set<Node>();
     const fed = new Map<Node, Node[]>();
-    // stored value -> [target, the write node], per binding
-    const stores = new Map<Node, { v: Node; t: Node; op: Node | undefined }[]>();
+    type Store = { v: Node; t: Node; op: Node; block?: Node };
+    const stores = new Map<Node, Store[]>();
     for (const [v, t] of f.stores) {
         const d = binding(t);
         if (!d) continue;
-        const op = v.type === "AssignmentExpression" ? v : parentOf.get(t)?.type === "VariableDeclarator" ? parentOf.get(t) : undefined;
+        const op = v.type === "AssignmentExpression" ? v : parentOf.get(t)?.type === "VariableDeclarator" ? parentOf.get(t)! : v;
         pushTo(stores, d, { v, t, op });
     }
     // Is the scope chain from s up to the binding's scope free of functions (the use is in the function itself)?
@@ -116,23 +119,30 @@ function reachingDefs(w: Walk, binding: (t: Node) => Node | undefined, readsOf: 
         }
         return false;
     };
-    // Does the write run unconditionally in the body of fn? Walk up through comma sequences and assignment right
-    // sides to a statement (or an if/return/throw test, a declaration) directly in fn's body block.
-    const straightLine = (op: Node, fn: Node) => {
+    // The block the write runs unconditionally in, if any: walk up through comma sequences and assignment right sides
+    // to a statement (or an if/return/throw test, a declaration) whose parent is a block.
+    const blockOf = (op: Node): Node | undefined => {
+        if (op.type !== "AssignmentExpression" && op.type !== "VariableDeclarator") return undefined;
         let n: Node = op;
         for (;;) {
             const p = parentOf.get(n);
-            if (!p) return false;
+            if (!p) return undefined;
             if (p.type === "SequenceExpression" || (p.type === "AssignmentExpression" && (p as { right: Node }).right === n) || p.type === "VariableDeclaration" || p.type === "ParenthesizedExpression") {
                 n = p;
                 continue;
             }
             const stmt = p.type === "ExpressionStatement" || (p.type === "IfStatement" && (p as { test: Node }).test === n) || p.type === "ReturnStatement" || p.type === "ThrowStatement";
             const at = stmt ? p : n.type === "VariableDeclaration" ? n : undefined;
-            if (!at) return false;
-            const body = parentOf.get(at);
-            return !!body && body.type === "BlockStatement" && parentOf.get(body) === fn;
+            const block = at && parentOf.get(at);
+            return block?.type === "BlockStatement" ? block : undefined;
         }
+    };
+    const inside = (n: Node, c: Node) => n.start! >= c.start! && n.end! <= c.end!;
+    // The loops around n, up to the function fn.
+    const loopsOf = (n: Node, fn: Node) => {
+        const out: Node[] = [];
+        for (let x = parentOf.get(n); x && x !== fn; x = parentOf.get(x)) if (LOOPS.has(x.type)) out.push(x);
+        return out;
     };
     for (const [d, ss] of stores) {
         const top = declScope.get(d);
@@ -142,15 +152,18 @@ function reachingDefs(w: Walk, binding: (t: Node) => Node | undefined, readsOf: 
         // only bindings with more than one value to tell apart: two stores, or a parameter and a store
         if (ss.length < 2 && !(fn as { params?: Node[] }).params?.includes(d)) continue;
         if (![...rs, ...ss.map((x) => x.t)].every((u) => sameFunction(scopeOfUse.get(u) ?? declScope.get(u), top))) continue;
-        const exact = ss.filter((x) => x.op && straightLine(x.op, fn)).sort((a, b) => a.op!.end! - b.op!.end!);
+        for (const x of ss) x.block = blockOf(x.op);
+        const exact = ss.filter((x) => x.block).sort((a, b) => a.op.end! - b.op.end!);
         if (!exact.length) continue;
-        const loose = ss.filter((x) => !exact.includes(x)).map((x) => (x.op ?? x.v).start!);
-        for (const x of exact) precise.add(x.v);
+        const body = (fn as { body?: Node }).body;
+        for (const x of exact) if (x.block === body) precise.add(x.v);
         for (const r of rs) {
-            let last: (typeof exact)[number] | undefined;
-            for (const x of exact) if (x.op!.end! <= r.start!) last = x;
+            let last: Store | undefined;
+            for (const x of exact) if (x.op.end! <= r.start! && inside(r, x.block!)) last = x;
             if (!last) continue; // the declaration feeds it, as before
-            fed.set(r, loose.some((o) => o > last.op!.end!) ? [last.v, d] : [last.v]);
+            const loops = loopsOf(r, fn);
+            const between = ss.some((x) => x !== last && x.op.end! > last.op.end! && (x.op.start! < r.start! || loops.some((l) => inside(x.op, l))));
+            fed.set(r, between ? [last.v, d] : [last.v]);
         }
     }
     return { precise, fed };

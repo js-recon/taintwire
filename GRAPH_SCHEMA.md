@@ -157,12 +157,13 @@ The model is flow-insensitive except for one case: every write of a binding reac
 
 **Reaching definitions for straight-line local writes.** For a binding of a function scope that no nested function reads
 or writes, and that has two values to tell apart (two writes, or a parameter and a write), a write is *precise* when it
-runs unconditionally in the function body itself: a statement, an element of a comma sequence, the right side of another
-assignment, an `if`/`return`/`throw` test, or a `var`/`let`/`const` initialiser. A precise write flows to the reads after
-it up to the next precise write, not to the binding. A read is fed by the last precise write that ends before it starts,
-plus the binding when there is none or an imprecise write (in a branch, a loop, a `try`, a default, `++`) comes after
-that write. A read inside the write's own right side (`t = f(t)`) is fed by what came before, not by that write.
-Parameters' arguments (`ARGUMENT_TO`) and every imprecise write still go through the binding.
+runs unconditionally within a block of that function (the body or any `{ ... }`): a statement of the block, an element
+of a comma sequence, the right side of another assignment, an `if`/`return`/`throw` test, or a `var`/`let`/`const`
+initialiser. A precise write flows to the reads in its block that start after it ends. A read is fed by the last such
+write, plus the binding when another write may come between (one that ends after it and starts before the read, or one
+later in a loop around the read). Every write still flows to the binding, except a precise write in the function body
+itself. A read inside a write's own right side (`t = f(t)`) is not fed by that write. Parameters' arguments
+(`ARGUMENT_TO`) and imprecise writes (in a branch without a block, a loop header, a default, `++`) go through the binding.
 
 **Partial.** There is no flow through property reads, destructuring, for-of/for-in elements, object or array literal
 contents, spread, `await`, `yield`, `new`, tagged templates, or unresolved calls.

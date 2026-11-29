@@ -42,6 +42,17 @@ param("otreset");`,
     u = u.slice(1);
     location.href = u;
 }`,
+    // a write in a nested block (else if) reaches the reads after it inside that block, and the declaration
+    nested: `function nb(s, k, a) {
+    var e;
+    if (a) {
+        e = s.getItem(k);
+    } else if (k) {
+        if (e = s.getItem(k), e !== a) a = e;
+        e = function () { return 1; }, x = e;
+    }
+    document.title = e;
+}`,
     // the kill: the URL value is replaced before the sink
     killed: `function kl() {
     var u = location.hash;
@@ -89,4 +100,11 @@ test("straight-line chains keep the taint, and a later constant kills it", async
     expect(await r("chain", "location.hash", "location.href = u")).toBe(true);
     expect(await r("killed", "location.hash", "location.href = u")).toBe(false);
     expect(await r("killed", '"/home"', "location.href = u")).toBe(true);
+});
+
+test("a straight-line write in a nested block reaches the reads after it in that block only", async () => {
+    expect(await r("nested", "s.getItem(k)", "document.title = e")).toBe(true); // outside the block: both
+    expect(await r("nested", "s.getItem(k)", "x = e")).toBe(false);
+    expect(await r("nested", "function () { return 1; }", "x = e")).toBe(true);
+    expect(await r("nested", "function () { return 1; }", "document.title = e")).toBe(true);
 });
