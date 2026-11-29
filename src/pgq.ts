@@ -29,8 +29,9 @@ export interface PGSelector {
     /**
      * What could stop a value at this sink: queries run once per finding of this selector (in a rule's `return`, with `from`), to
      * report what stands between source and sink (a guard condition, a sanitizer). Parameters: `$sink` and `$source`
-     * (node ids), `$flow` (the source and every node it reaches) and `$found` (the ids the earlier interceptor
-     * queries returned, in order). Each must `RETURN id, file, line, col, kind, text`.
+     * (node ids), `$flow` (the source and every node it reaches), `$found` (the ids the earlier interceptor
+     * queries returned, in order) and `$path` (the node ids from source to sink, as for `confinements`; only traced
+     * when a query names it). Each must `RETURN id, file, line, col, kind, text`.
      */
     interceptors?: PGCypher[];
     /**
@@ -41,6 +42,12 @@ export interface PGSelector {
      * col, kind, text`.
      */
     confinements?: PGCypher[];
+    /**
+     * What makes a finding of this selector moot: queries run once per finding, like `interceptors` and with the same
+     * parameters, and any row drops the finding (a sink only in a legacy-browser fallback, a flow through an
+     * obfuscator's dispatch helper). Each must `RETURN id, file, line, col, kind, text`.
+     */
+    exclusions?: PGCypher[];
 }
 
 /** A rule: its findings are the rows of the `return` selectors. */
@@ -86,7 +93,7 @@ export interface PgqInterceptor extends PgqLocation {
 export type PgqConfinement = PgqInterceptor;
 
 /** The parameters an interceptor query gets. */
-export const INTERCEPTOR_PARAMS = ["sink", "source", "flow", "found"] as const;
+export const INTERCEPTOR_PARAMS = ["sink", "source", "flow", "found", "path"] as const;
 /** The parameters a confinement query gets. */
 export const CONFINEMENT_PARAMS = ["sink", "source", "flow", "path"] as const;
 
@@ -147,6 +154,7 @@ export function validatePgq(input: unknown): string[] {
         for (const [key, allowed] of [
             ["interceptors", INTERCEPTOR_PARAMS],
             ["confinements", CONFINEMENT_PARAMS],
+            ["exclusions", INTERCEPTOR_PARAMS],
         ] as const) {
             const list = sel[key];
             if (list === undefined) continue;
@@ -205,6 +213,7 @@ export async function checkPgqCypher(graph: PookieGraph, rules: PGRule[]): Promi
         for (const c of cyphers(s)) await check(c, at);
         for (const [i, c] of (s.interceptors ?? []).entries()) await check(c, `${at}.interceptors[${i}]`);
         for (const [i, c] of (s.confinements ?? []).entries()) await check(c, `${at}.confinements[${i}]`);
+        for (const [i, c] of (s.exclusions ?? []).entries()) await check(c, `${at}.exclusions[${i}]`);
         for (const [k, d] of Object.entries(s.uses ?? {})) await visit(d, `${at}.uses.${k}`);
         for (const f of froms(s)) await visit(f, `${at}.from`);
     };
@@ -401,10 +410,6 @@ export async function runPgq(
         }
         return [...out.values()].sort((a, b) => a.line - b.line || a.col - b.col);
     };
-    const intercept = async (queries: PGCypher[], sink: string, source: string): Promise<PgqInterceptor[]> => {
-        if (!flowOf.has(source)) flowOf.set(source, flowIds(source));
-        return annotate(queries, { sink, source, flow: await flowOf.get(source)!, found: [] });
-    };
 
     // The deep reach of one source, as the rule's flow follows it, with the node each one was reached from (the
     // source maps to null). Confinements need it: a source behind `new URLSearchParams(...).get(k)` and `parseInt`
@@ -444,10 +449,21 @@ export async function runPgq(
         }
         return path;
     };
-    const confine = async (queries: PGCypher[], sink: string, source: string): Promise<PgqConfinement[]> => {
+    const traced = (source: string) => {
         if (!traceOf.has(source)) traceOf.set(source, traceIds(source));
-        const parent = await traceOf.get(source)!;
+        return traceOf.get(source)!;
+    };
+    const confine = async (queries: PGCypher[], sink: string, source: string): Promise<PgqConfinement[]> => {
+        const parent = await traced(source);
         return annotate(queries, { sink, source, flow: [...parent.keys()], path: await pathIds(parent, sink) });
+    };
+    // Interceptors keep the one-round $flow; $path (a sanitizer must be on the way to the sink) is traced only if named.
+    const intercept = async (queries: PGCypher[], sink: string, source: string): Promise<PgqInterceptor[]> => {
+        if (!flowOf.has(source)) flowOf.set(source, flowIds(source));
+        const path = queries.some((c) => cypherParams(c.query).includes("path"))
+            ? await pathIds(await traced(source), sink)
+            : undefined;
+        return annotate(queries, { sink, source, flow: await flowOf.get(source)!, found: [], path });
     };
 
     const findings: PgqFinding[] = [];
@@ -459,6 +475,8 @@ export async function runPgq(
                 const s = asSelector(r);
                 for (const m of await evaluate(s)) {
                     if (seen.has(m.row.id)) continue;
+                    // an excluded flow drops only this source; another source may still reach the sink
+                    if (m.source && s.exclusions?.length && (await intercept(s.exclusions, m.row.id, m.source.id)).length) continue;
                     seen.add(m.row.id);
                     const interceptors =
                         m.source && s.interceptors?.length ? await intercept(s.interceptors, m.row.id, m.source.id) : [];

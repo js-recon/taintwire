@@ -49,6 +49,8 @@ export function walk(units: [Node, string][], parse?: (code: string) => Node) {
     const evals: { filename: string; code: string }[] = [];
     const returns = new Map<Node, Node[]>(); // function -> the ReturnStatements it owns (not its nested functions')
     const esm: [Node, string][] = []; // import/export declarations and import() expressions, with their file
+    const parentOf = new Map<Node, Node>(); // node -> its parent, for the reaching-definition pass in resolveNames
+    const scopeOwner = new Map<string, Node>(); // scope id -> the node that creates it
 
     // Iterative walk: minified bundles nest deep enough to blow the JS stack.
     // Each entry carries its parent, the scopes it sits in (`scope` for lexical bindings, `varScope` for var,
@@ -58,12 +60,14 @@ export function walk(units: [Node, string][], parse?: (code: string) => Node) {
     while (stack.length) {
         const [node, parent, outer, file] = stack.pop()!;
         const id = idOf(node);
+        if (parent) parentOf.set(node, parent);
 
         const kind = scopeKind(node, parent);
         let inner = outer;
         if (kind) {
             const s = scopeRow(kind, node, file);
             scopes.push(s);
+            scopeOwner.set(s.id!, node);
             push("CREATES_SCOPE", node.type, SCOPE, { from: id, to: s.id! });
             if (outer.scope) {
                 push("PARENT_SCOPE", SCOPE, SCOPE, { from: s.id!, to: outer.scope });
@@ -157,6 +161,6 @@ export function walk(units: [Node, string][], parse?: (code: string) => Node) {
             hash: hashOf(node),
         });
     }
-    return { idOf, edge, nodes, scopes, rels, parentScope, bindings, declScope, selfNames, uses, notRef, f, declarer, calls, members, assigns, evals, returns, esm };
+    return { idOf, edge, nodes, scopes, rels, parentScope, bindings, declScope, selfNames, uses, notRef, f, declarer, calls, members, assigns, evals, returns, esm, parentOf, scopeOwner };
 }
 export type Walk = ReturnType<typeof walk>;
