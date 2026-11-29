@@ -347,7 +347,7 @@ export async function runPgq(
     rules: PGRule[],
     onRule?: (done: number, rule: PGRule) => void
 ): Promise<{ findings: PgqFinding[]; errors: { ruleId: string; message: string }[] }> {
-    const q: Query = async (cypher, params) => {
+    const query: Query = async (cypher, params) => {
         try {
             return await graph.query(cypher, params);
         } catch (e) {
@@ -355,7 +355,20 @@ export async function runPgq(
             throw e;
         }
     };
-    await q("CALL var_length_extend_max_depth=60");
+    await query("CALL var_length_extend_max_depth=60");
+    // Rows are shared between callers during this run and must be treated as read-only.
+    const cache = new Map<string, Promise<Row[]>>();
+    const q: Query = (cypher, params) => {
+        const key = JSON.stringify([cypher, params ?? null]);
+        if (!cache.has(key)) {
+            const pending = query(cypher, params).catch((error) => {
+                cache.delete(key); // failures other than missing labels may be transient
+                throw error;
+            });
+            cache.set(key, pending);
+        }
+        return cache.get(key)!;
+    };
 
     const memo = new Map<PGSelector, Promise<Match[]>>();
     const evaluate = (s: PGSelector): Promise<Match[]> => {

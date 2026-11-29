@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import * as taintwire from "../src/index.js";
 import type { PGCypher, PGRule, PGSelector } from "../src/index.js";
 
@@ -65,6 +65,72 @@ describe("validatePgq", () => {
 });
 
 describe("runPgq", { timeout: 60000 }, () => {
+    test("caches query results by text and parameters only within one run", async () => {
+        const g = await taintwire.import("const a = 1; const b = 2;", { filename: "a.js", parser: "babel" });
+        const calls = vi.spyOn(g, "query");
+        const dependency = (name: string): PGSelector => ({
+            cypher: { query: `MATCH (n:Identifier) WHERE n.name = '${name}' RETURN n.id AS id` },
+        });
+        const query = "MATCH (n:Identifier) WHERE n.id IN $L RETURN n.id AS id, n.file AS file, n.line AS line, n.col AS col";
+        const selector = (name: string): PGSelector => ({ cypher: { query }, uses: { L: dependency(name) } });
+        const rules = ["a", "a", "b"].map((name, i) => ({ ...rule(), id: `r${i}`, return: [selector(name)] }));
+        try {
+            const first = await taintwire.runPgq(g, rules);
+            expect(first.errors).toEqual([]);
+            expect(first.findings.map((f) => f.ruleId)).toEqual(["r0", "r1", "r2"]);
+            expect(calls.mock.calls.filter(([text]) => text === query)).toHaveLength(2);
+            const second = await taintwire.runPgq(g, rules);
+            expect(second).toEqual(first);
+            expect(calls.mock.calls.filter(([text]) => text === query)).toHaveLength(4);
+        } finally {
+            await g.close();
+        }
+    });
+
+    test("caches empty and missing-label results, but retries other query failures", async () => {
+        const g = await taintwire.import("const a = 1;", { filename: "a.js", parser: "babel" });
+        const empty = "MATCH (n:Identifier) WHERE n.name = 'absent' RETURN n.id AS id";
+        const missing = "MATCH (n:MissingLabelForCacheTest) RETURN n.id AS id";
+        const failing = "MATCH (n:Identifier) RETURN n.id AS id";
+        const query = g.query.bind(g);
+        let failures = 0;
+        const calls = vi.spyOn(g, "query").mockImplementation(async (text, params) => {
+            if (text === failing && failures++ === 0) throw new Error("temporary failure");
+            return query(text, params);
+        });
+        const rules = [empty, empty, missing, missing, failing, failing].map((text, i) => ({
+            ...rule(), id: `r${i}`, return: [{ cypher: { query: text } }],
+        }));
+        try {
+            const result = await taintwire.runPgq(g, rules);
+            expect(result.errors.map((e) => e.ruleId)).toEqual(["r4", "r5"]); // second failure is missing location
+            expect(result.errors[0].message).toBe("temporary failure");
+            expect(calls.mock.calls.filter(([text]) => text === empty)).toHaveLength(1);
+            expect(calls.mock.calls.filter(([text]) => text === missing)).toHaveLength(1);
+            expect(calls.mock.calls.filter(([text]) => text === failing)).toHaveLength(2);
+        } finally {
+            await g.close();
+        }
+    });
+
+    test("reuses flow queries across independent rules without changing findings", async () => {
+        const g = await taintwire.import(TWO_OPAQUE, { filename: "a.js", parser: "babel" });
+        const calls = vi.spyOn(g, "query");
+        const rules = [rule(), { ...rule(), id: "second" }];
+        try {
+            const result = await taintwire.runPgq(g, rules);
+            expect(result.errors).toEqual([]);
+            expect(result.findings.map((f) => f.ruleId)).toEqual(["url_html", "second"]);
+            const reach = calls.mock.calls.filter(([text]) => text.includes("RETURN s.id AS s, x.id AS x, length(p) AS hops"));
+            expect(reach.length).toBeGreaterThan(0);
+            expect(new Set(reach.map(([text, params]) => JSON.stringify([text, params]))).size).toBe(reach.length);
+            const [first, second] = result.findings;
+            expect({ ...first, ruleId: "second" }).toEqual(second);
+        } finally {
+            await g.close();
+        }
+    });
+
     test("onRule is called after each rule, in order, a failed one too", async () => {
         const bad: PGRule = {
             ...rule(),
