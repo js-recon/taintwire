@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0-alpha.8 - 2026-11-29
+
+### Added
+
+- Interceptor queries can use `$path`, the ordered node IDs from source to sink.
+- Sink selectors support `exclusions` to filter matches using Cypher queries.
+
+### Changed
+
+- Local variable flow uses reaching definitions for straight-line writes, including writes in nested blocks. Conditional writes and loops retain conservative flows where needed.
+
 ## 0.2.0-alpha.7 - 2026-11-26
 
 ### Added
