@@ -173,6 +173,24 @@ describe("runPgq", { timeout: 60000 }, () => {
         ).toHaveLength(1);
     });
 
+    test("bounds traversal by maxHops while retaining zero-hop widened matches", async () => {
+        const code = `const value = location.hash; document.body.innerHTML = value;`;
+        const baseline = await run(code, [rule({ mode: "strict" })]);
+        expect(baseline.errors).toEqual([]);
+        expect(baseline.findings).toHaveLength(1);
+        const hops = baseline.findings[0].hops!;
+        expect(hops).toBeGreaterThan(0);
+        expect((await run(code, [rule({ mode: "strict", maxHops: hops })])).findings).toHaveLength(1);
+        expect((await run(code, [rule({ mode: "strict", maxHops: hops - 1 })])).findings).toHaveLength(0);
+        const direct = `document.body.innerHTML = location.hash.slice(1);`;
+        expect((await run(direct, [rule({ mode: "deep", maxHops: 0 })])).findings).toHaveLength(1);
+        const deep = await run(TWO_OPAQUE, [rule({ mode: "deep" })]);
+        const deepHops = deep.findings[0].hops!;
+        expect(deepHops).toBeGreaterThan(0);
+        expect((await run(TWO_OPAQUE, [rule({ mode: "deep", maxHops: deepHops })])).findings).toHaveLength(1);
+        expect((await run(TWO_OPAQUE, [rule({ mode: "deep", maxHops: deepHops - 1 })])).findings).toHaveLength(0);
+    });
+
     test("uses passes ids as parameters; an empty dependency empties the selector", async () => {
         const handlers: PGSelector = {
             cypher: {

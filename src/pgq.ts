@@ -256,10 +256,10 @@ const WIDEN_SOURCE = `MATCH (s)-[e:SON*0..3]->(m) WHERE m.id IN $S AND all(r IN 
 RETURN DISTINCT m.id AS anchor, s.id AS id`;
 const WIDEN_SINK = `MATCH (x)-[e:SON*0..3]->(y) WHERE x.id IN $X AND all(r IN rels(e) WHERE r.key IN ${WRAP} OR r.key IN ['left', 'right', 'consequent', 'alternate'])
 RETURN DISTINCT x.id AS anchor, y.id AS id`;
-const FLOW = `MATCH p = (s)-[:FLOWS_TO|ARGUMENT_TO|RETURNS_TO* SHORTEST 1..30]->(x)
+const flowQuery = (limit: number) => `MATCH p = (s)-[:FLOWS_TO|ARGUMENT_TO|RETURNS_TO* SHORTEST 1..${limit}]->(x)
 WHERE s.id IN $S AND x.id IN $X
 RETURN s.id AS s, x.id AS x, length(p) AS hops`;
-const REACH = `MATCH p = (s)-[:FLOWS_TO|ARGUMENT_TO|RETURNS_TO* SHORTEST 1..30]->(x)
+const reachQuery = (limit: number) => `MATCH p = (s)-[:FLOWS_TO|ARGUMENT_TO|RETURNS_TO* SHORTEST 1..${limit}]->(x)
 WHERE s.id IN $S
 RETURN s.id AS s, x.id AS x, length(p) AS hops`;
 // REACH plus the node ids of each path, to rebuild the route a finding's value took.
@@ -279,7 +279,7 @@ const widen = async (q: Query, cypher: string, key: string, ids: string[]): Prom
 };
 
 /** Every sink in `sinks` that a source in `sources` reaches, with the shortest hop count found. */
-async function flows(q: Query, sources: string[], sinks: string[], mode: PGMode): Promise<Hit[]> {
+async function flows(q: Query, sources: string[], sinks: string[], mode: PGMode, maxHops: number): Promise<Hit[]> {
     const best = new Map<string, Hit>();
     const add = (source: string, sink: string, hops: number) => {
         if (!best.has(sink) || best.get(sink)!.hops > hops) best.set(sink, { source, sink, hops });
@@ -291,7 +291,10 @@ async function flows(q: Query, sources: string[], sinks: string[], mode: PGMode)
         const S =
             mode === "strict" ? new Map(sources.map((id) => [id, id])) : await widen(q, WIDEN_SOURCE, "S", sources);
         for (const [id, source] of S) if (X.has(id)) add(source, X.get(id)!, 0); // source inside the sink expression
-        for (const r of await q(FLOW, { S: [...S.keys()], X: [...X.keys()] })) add(S.get(r.s)!, X.get(r.x)!, r.hops);
+        if (maxHops > 0) {
+            for (const r of await q(flowQuery(Math.min(maxHops, 30)), { S: [...S.keys()], X: [...X.keys()] }))
+                add(S.get(r.s)!, X.get(r.x)!, r.hops);
+        }
         return [...best.values()];
     }
 
@@ -307,10 +310,13 @@ async function flows(q: Query, sources: string[], sinks: string[], mode: PGMode)
             }
         }
         const next: string[] = [];
-        for (const r of await q(REACH, { S: frontier })) {
+        if (maxHops === 0) break;
+        for (const r of await q(reachQuery(Math.min(maxHops, 30)), { S: frontier })) {
             if (!origin.has(r.x)) {
                 const o = origin.get(r.s)!;
-                origin.set(r.x, { source: o.source, hops: o.hops + r.hops });
+                const hops = o.hops + r.hops;
+                if (hops > maxHops) continue;
+                origin.set(r.x, { source: o.source, hops });
                 next.push(r.x);
             }
         }
@@ -394,7 +400,7 @@ export async function runPgq(
         if (!froms(s).length) return [...byId.values()].map((row) => ({ row }));
 
         const maxHops = s.maxHops ?? DEFAULT_MAX_HOPS;
-        const hits = await flows(q, [...sources.keys()], [...byId.keys()], s.mode ?? "deep");
+        const hits = await flows(q, [...sources.keys()], [...byId.keys()], s.mode ?? "deep", maxHops);
         return hits
             .filter((h) => h.hops <= maxHops)
             .map((h) => ({ row: byId.get(h.sink)!, source: sources.get(h.source), hops: h.hops }));
@@ -405,7 +411,7 @@ export async function runPgq(
     const flowOf = new Map<string, Promise<string[]>>();
     const flowIds = async (source: string): Promise<string[]> => {
         const S = [...(await widen(q, WIDEN_SOURCE, "S", [source])).keys()];
-        return [...new Set([...S, ...(await q(REACH, { S })).map((r) => r.x as string)])];
+        return [...new Set([...S, ...(await q(reachQuery(30), { S })).map((r) => r.x as string)])];
     };
     // Rows of `queries` with these params, deduplicated by (id, kind, text) and sorted by position. Each row's id is
     // appended to `found` when the queries get one.
