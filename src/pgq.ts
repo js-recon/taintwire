@@ -31,7 +31,8 @@ export interface PGSelector {
      * report what stands between source and sink (a guard condition, a sanitizer). Parameters: `$sink` and `$source`
      * (node ids), `$flow` (the source and every node it reaches), `$found` (the ids the earlier interceptor
      * queries returned, in order) and `$path` (the node ids from source to sink, as for `confinements`; only traced
-     * when a query names it). Each must `RETURN id, file, line, col, kind, text`.
+     * when a query names it). Each must `RETURN id, file, line, col, kind, text`, and may `RETURN barrier`: a string
+     * when the row fully restricts what the value can do at this sink (why), else null.
      */
     interceptors?: PGCypher[];
     /**
@@ -39,7 +40,7 @@ export interface PGSelector {
      * structure around the tainted part (a same-origin path, a query string, a selector prefix, a sink API that
      * confines its argument). Parameters: `$sink`, `$source`, `$flow` (every node the source reaches, as the rule's
      * deep flow does) and `$path` (the node ids from source to sink, in order). Each must `RETURN id, file, line,
-     * col, kind, text`.
+     * col, kind, text`. Like an interceptor, a row may also `RETURN barrier` (see PgqInterceptor.barrier).
      */
     confinements?: PGCypher[];
     /**
@@ -87,6 +88,8 @@ export interface PgqFinding extends PgqLocation {
 export interface PgqInterceptor extends PgqLocation {
     kind: string;
     text: string;
+    /** Set when the query declares that this row fully restricts the value at the sink: why. */
+    barrier?: string;
 }
 
 /** How a finding's tainted value ends up in its sink: the fixed structure around it that limits what it can do. */
@@ -413,7 +416,7 @@ export async function runPgq(
         const S = [...(await widen(q, WIDEN_SOURCE, "S", [source])).keys()];
         return [...new Set([...S, ...(await q(reachQuery(30), { S })).map((r) => r.x as string)])];
     };
-    // Rows of `queries` with these params, deduplicated by (id, kind, text) and sorted by position. Each row's id is
+    // Rows of `queries` with these params, deduplicated by (id, kind, text), keeping a barrier, and sorted by position. Each row's id is
     // appended to `found` when the queries get one.
     const annotate = async (queries: PGCypher[], all: Record<string, unknown> & { found?: string[] }) => {
         const out = new Map<string, PgqInterceptor>();
@@ -422,8 +425,11 @@ export async function runPgq(
             const params = Object.fromEntries(cypherParams(c.query).map((p) => [p, all[p]]));
             for (const r of await q(c.query, params)) {
                 if (r.kind == null || r.text == null) throw new Error("an annotation query must RETURN kind and text");
-                const it = { ...loc(r), kind: String(r.kind), text: String(r.text) };
-                out.set(`${it.id}\0${it.kind}\0${it.text}`, it);
+                const it: PgqInterceptor = { ...loc(r), kind: String(r.kind), text: String(r.text) };
+                if (r.barrier != null) it.barrier = String(r.barrier);
+                // a row with a barrier wins over the same row without one (a generic query plus a stricter one)
+                const key = `${it.id}\0${it.kind}\0${it.text}`;
+                if (!out.get(key)?.barrier) out.set(key, it);
                 all.found?.push(it.id);
             }
         }

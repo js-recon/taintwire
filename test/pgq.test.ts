@@ -317,6 +317,23 @@ RETURN n.id AS id, n.type AS kind, cast(list_position($path, n.id), 'STRING') + 
         expect(findings[0].interceptors).toBeUndefined();
     });
 
+    test("an annotation row keeps a barrier column when it is a string, and has none when it is null", async () => {
+        const code = `document.body.innerHTML = "<b>" + location.hash + "</b>";`;
+        const at = (barrier: string): PGCypher => ({
+            query: `MATCH (n) WHERE n.id = $sink RETURN n.id AS id, 'k' AS kind, ${barrier} AS text, ${barrier} AS barrier, ${AT}`,
+        });
+        const { findings, errors } = await run(code, [
+            rule({ confinements: [at("'why'")], interceptors: [{ query: at("NULL").query.replace("NULL AS text", "'t' AS text") }] }),
+        ]);
+        expect(errors).toEqual([]);
+        expect(findings[0].confinements).toEqual([expect.objectContaining({ kind: "k", text: "why", barrier: "why" })]);
+        expect(findings[0].interceptors![0]).not.toHaveProperty("barrier");
+        // the same row from a later query with a barrier replaces it, and one without doesn't undo that
+        const plain: PGCypher = { query: at("NULL").query.replace("NULL AS text", "'why' AS text") };
+        const again = await run(code, [rule({ interceptors: [plain, at("'why'"), plain] })]);
+        expect(again.findings[0].interceptors).toEqual([expect.objectContaining({ text: "why", barrier: "why" })]);
+    });
+
     test("validatePgq checks confinement queries and their parameters", () => {
         const q = { query: "MATCH (n) WHERE n.id IN $path RETURN n" };
         expect(taintwire.validatePgq(rule({ confinements: [q] }))).toEqual([]);
