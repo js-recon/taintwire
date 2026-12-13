@@ -2,6 +2,10 @@
 
 ## 0.2.0-alpha.9 - 2026-12-13
 
+### Security
+
+- Override `tar` to 8.1.8 in the development dependency tree (via `@ladybugdb/core` → `cmake-js`) to address GHSA-25mm-r35j-6hgm. Installs use Ladybug's prebuilt binaries, which don't use `tar`; the override doesn't apply to packages that depend on taintwire.
+
 ### Added
 
 - Interceptor and confinement queries may `RETURN barrier`: a string saying why the row fully restricts the value at this sink, or null. It lands on `PgqInterceptor.barrier`. When the same row (id, kind, text) comes back with and without a barrier, the one with the barrier is kept.

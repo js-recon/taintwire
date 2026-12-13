@@ -50,5 +50,8 @@
         "@ladybugdb/wasm-core": {
             "optional": true
         }
+    },
+    "overrides": {
+        "tar": "8.1.8"
     }
 }
