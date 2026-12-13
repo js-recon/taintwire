@@ -59,6 +59,14 @@ param("otreset");`,
     u = "/home";
     location.href = u;
 }`,
+    // A parameter written on one path only (the minified default-argument idiom), read through another binding
+    defaultParam: `function param(name, url) {
+    url || (url = window.location.href);
+    var m = url;
+    return m;
+}
+var v = param("ver");
+s.src = "https://cdn.example.com/x/" + v;`,
 };
 
 let g: taintwire.PookieGraph;
@@ -107,4 +115,9 @@ test("a straight-line write in a nested block reaches the reads after it in that
     expect(await r("nested", "s.getItem(k)", "x = e")).toBe(false);
     expect(await r("nested", "function () { return 1; }", "x = e")).toBe(true);
     expect(await r("nested", "function () { return 1; }", "document.title = e")).toBe(true);
+});
+
+test("a conditionally written parameter reaches the reads after it, through another binding and the call", async () => {
+    expect(await r("defaultParam", "window.location.href", "return m;")).toBe(true);
+    expect(await r("defaultParam", "window.location.href", '"https://cdn.example.com/x/" + v')).toBe(true);
 });

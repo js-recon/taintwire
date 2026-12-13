@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import * as taintwire from "../src/index.js";
 import type { PGCypher, PGRule, PGSelector } from "../src/index.js";
 
@@ -65,6 +65,72 @@ describe("validatePgq", () => {
 });
 
 describe("runPgq", { timeout: 60000 }, () => {
+    test("caches query results by text and parameters only within one run", async () => {
+        const g = await taintwire.import("const a = 1; const b = 2;", { filename: "a.js", parser: "babel" });
+        const calls = vi.spyOn(g, "query");
+        const dependency = (name: string): PGSelector => ({
+            cypher: { query: `MATCH (n:Identifier) WHERE n.name = '${name}' RETURN n.id AS id` },
+        });
+        const query = "MATCH (n:Identifier) WHERE n.id IN $L RETURN n.id AS id, n.file AS file, n.line AS line, n.col AS col";
+        const selector = (name: string): PGSelector => ({ cypher: { query }, uses: { L: dependency(name) } });
+        const rules = ["a", "a", "b"].map((name, i) => ({ ...rule(), id: `r${i}`, return: [selector(name)] }));
+        try {
+            const first = await taintwire.runPgq(g, rules);
+            expect(first.errors).toEqual([]);
+            expect(first.findings.map((f) => f.ruleId)).toEqual(["r0", "r1", "r2"]);
+            expect(calls.mock.calls.filter(([text]) => text === query)).toHaveLength(2);
+            const second = await taintwire.runPgq(g, rules);
+            expect(second).toEqual(first);
+            expect(calls.mock.calls.filter(([text]) => text === query)).toHaveLength(4);
+        } finally {
+            await g.close();
+        }
+    });
+
+    test("caches empty and missing-label results, but retries other query failures", async () => {
+        const g = await taintwire.import("const a = 1;", { filename: "a.js", parser: "babel" });
+        const empty = "MATCH (n:Identifier) WHERE n.name = 'absent' RETURN n.id AS id";
+        const missing = "MATCH (n:MissingLabelForCacheTest) RETURN n.id AS id";
+        const failing = "MATCH (n:Identifier) RETURN n.id AS id";
+        const query = g.query.bind(g);
+        let failures = 0;
+        const calls = vi.spyOn(g, "query").mockImplementation(async (text, params) => {
+            if (text === failing && failures++ === 0) throw new Error("temporary failure");
+            return query(text, params);
+        });
+        const rules = [empty, empty, missing, missing, failing, failing].map((text, i) => ({
+            ...rule(), id: `r${i}`, return: [{ cypher: { query: text } }],
+        }));
+        try {
+            const result = await taintwire.runPgq(g, rules);
+            expect(result.errors.map((e) => e.ruleId)).toEqual(["r4", "r5"]); // second failure is missing location
+            expect(result.errors[0].message).toBe("temporary failure");
+            expect(calls.mock.calls.filter(([text]) => text === empty)).toHaveLength(1);
+            expect(calls.mock.calls.filter(([text]) => text === missing)).toHaveLength(1);
+            expect(calls.mock.calls.filter(([text]) => text === failing)).toHaveLength(2);
+        } finally {
+            await g.close();
+        }
+    });
+
+    test("reuses flow queries across independent rules without changing findings", async () => {
+        const g = await taintwire.import(TWO_OPAQUE, { filename: "a.js", parser: "babel" });
+        const calls = vi.spyOn(g, "query");
+        const rules = [rule(), { ...rule(), id: "second" }];
+        try {
+            const result = await taintwire.runPgq(g, rules);
+            expect(result.errors).toEqual([]);
+            expect(result.findings.map((f) => f.ruleId)).toEqual(["url_html", "second"]);
+            const reach = calls.mock.calls.filter(([text]) => text.includes("RETURN s.id AS s, x.id AS x, length(p) AS hops"));
+            expect(reach.length).toBeGreaterThan(0);
+            expect(new Set(reach.map(([text, params]) => JSON.stringify([text, params]))).size).toBe(reach.length);
+            const [first, second] = result.findings;
+            expect({ ...first, ruleId: "second" }).toEqual(second);
+        } finally {
+            await g.close();
+        }
+    });
+
     test("onRule is called after each rule, in order, a failed one too", async () => {
         const bad: PGRule = {
             ...rule(),
@@ -105,6 +171,24 @@ describe("runPgq", { timeout: 60000 }, () => {
         expect(
             (await run(`document.body.innerHTML = location.hash.slice(1);`, [rule({ mode: "lenient" })])).findings
         ).toHaveLength(1);
+    });
+
+    test("bounds traversal by maxHops while retaining zero-hop widened matches", async () => {
+        const code = `const value = location.hash; document.body.innerHTML = value;`;
+        const baseline = await run(code, [rule({ mode: "strict" })]);
+        expect(baseline.errors).toEqual([]);
+        expect(baseline.findings).toHaveLength(1);
+        const hops = baseline.findings[0].hops!;
+        expect(hops).toBeGreaterThan(0);
+        expect((await run(code, [rule({ mode: "strict", maxHops: hops })])).findings).toHaveLength(1);
+        expect((await run(code, [rule({ mode: "strict", maxHops: hops - 1 })])).findings).toHaveLength(0);
+        const direct = `document.body.innerHTML = location.hash.slice(1);`;
+        expect((await run(direct, [rule({ mode: "deep", maxHops: 0 })])).findings).toHaveLength(1);
+        const deep = await run(TWO_OPAQUE, [rule({ mode: "deep" })]);
+        const deepHops = deep.findings[0].hops!;
+        expect(deepHops).toBeGreaterThan(0);
+        expect((await run(TWO_OPAQUE, [rule({ mode: "deep", maxHops: deepHops })])).findings).toHaveLength(1);
+        expect((await run(TWO_OPAQUE, [rule({ mode: "deep", maxHops: deepHops - 1 })])).findings).toHaveLength(0);
     });
 
     test("uses passes ids as parameters; an empty dependency empties the selector", async () => {
@@ -231,6 +315,23 @@ RETURN n.id AS id, n.type AS kind, cast(list_position($path, n.id), 'STRING') + 
         const pos = findings[0].confinements!.map((c) => Number(c.text.split("/")[0]));
         expect(pos).toEqual([...pos].sort((a, b) => a - b));
         expect(findings[0].interceptors).toBeUndefined();
+    });
+
+    test("an annotation row keeps a barrier column when it is a string, and has none when it is null", async () => {
+        const code = `document.body.innerHTML = "<b>" + location.hash + "</b>";`;
+        const at = (barrier: string): PGCypher => ({
+            query: `MATCH (n) WHERE n.id = $sink RETURN n.id AS id, 'k' AS kind, ${barrier} AS text, ${barrier} AS barrier, ${AT}`,
+        });
+        const { findings, errors } = await run(code, [
+            rule({ confinements: [at("'why'")], interceptors: [{ query: at("NULL").query.replace("NULL AS text", "'t' AS text") }] }),
+        ]);
+        expect(errors).toEqual([]);
+        expect(findings[0].confinements).toEqual([expect.objectContaining({ kind: "k", text: "why", barrier: "why" })]);
+        expect(findings[0].interceptors![0]).not.toHaveProperty("barrier");
+        // the same row from a later query with a barrier replaces it, and one without doesn't undo that
+        const plain: PGCypher = { query: at("NULL").query.replace("NULL AS text", "'why' AS text") };
+        const again = await run(code, [rule({ interceptors: [plain, at("'why'"), plain] })]);
+        expect(again.findings[0].interceptors).toEqual([expect.objectContaining({ text: "why", barrier: "why" })]);
     });
 
     test("validatePgq checks confinement queries and their parameters", () => {
