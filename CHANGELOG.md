@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0-alpha.9 - 2026-12-13
+
+### Added
+
+- Interceptor and confinement queries may `RETURN barrier`: a string saying why the row fully restricts the value at this sink, or null. It lands on `PgqInterceptor.barrier`. When the same row (id, kind, text) comes back with and without a barrier, the one with the barrier is kept.
+
+### Performance
+
+- `runPgq` caches query results within a run, so selectors, interceptors and confinements that repeat a query with the same parameters run it once.
+
+### Changed
+
+- Flow searches stop at the rule's `maxHops` instead of walking up to 30 hops and filtering afterwards; `maxHops: 0` matches only sources inside the sink expression. In `deep` mode a node past the limit is no longer recorded, so a later round can still reach it by a shorter route.
+
 ## 0.2.0-alpha.8 - 2026-11-29
 
 ### Added
