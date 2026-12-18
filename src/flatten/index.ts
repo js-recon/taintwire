@@ -4,6 +4,7 @@ import { linkEsm } from "./esm.js";
 import { resolveNames } from "./names.js";
 import { linkNamespaces } from "./namespaces.js";
 import { linkRegistries } from "./registry.js";
+import { summarizeReturns } from "./summary.js";
 import { walk } from "./walk.js";
 
 /** Flatten a Babel AST into per-type node rows, Scope rows and per-(from,to)-type edges. */
@@ -18,11 +19,12 @@ export function flatten(ast: Node, file: string) {
  * With `parse`, each `eval("<string literal>")` is parsed and walked as code in the eval's scope, as a virtual file
  * `<file>#eval@<offset>` listed in `evals` (webpack's `devtool: "eval"` builds put every module body in one).
  * Also linked: ES-module chunks (Vite/Rollup/esbuild) through import/export. Passes, in order: walk, names,
- * registries, ESM, namespaces, calls (see each module).
+ * registries, ESM, namespaces, calls (see each module); after names, each function's return summary (summary.ts).
  */
 export function flattenFiles(units: [Node, string][], { parse }: { parse?: (code: string) => Node } = {}) {
     const w = walk(units, parse);
     const n = resolveNames(w, units.map(([, file]) => file));
+    summarizeReturns(w, n);
     const m = linkRegistries(w, n);
     const ns = linkNamespaces(w, n, m, linkEsm(units, w, n, m));
     linkCalls(w, n, ns);

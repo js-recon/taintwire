@@ -34,7 +34,7 @@ Every AST table has the same columns:
 | `name` | string `name` (Identifier, JSXIdentifier, ...) | no | yes | Babel |
 | `value` | literal value as a string (`'1'`, not `1`); TemplateElement cooked/raw | no | yes | Babel |
 | `operator` | `+`, `=`, `+=`, `typeof`, `++`, ... | no | yes | Babel |
-| `props` | JSON of every other Babel field. Child nodes appear as `{type, slug_ref: <child id>}` | no | no (embeds child ids) | Babel + Taintwire |
+| `props` | JSON of every other Babel field. Child nodes appear as `{type, slug_ref: <child id>}`. A callable may also carry `returnsParamOrFalsy` (see [Function summaries](#function-summaries-semantic)) | no | no (embeds child ids) | Babel + Taintwire |
 | `hash` | CS-MAST-S digest (64 hex) of the node's subtree content. `null` with the babel parser | **no**: identical code shares a hash | yes | cs-mast |
 
 `hash` identifies content and `id` identifies an occurrence. Every `x` in `x + x` has the same `hash` but a
@@ -191,6 +191,27 @@ ReturnStatement | concise arrow body -[:RETURNS_TO]-> CallExpression
   call, or from a concise arrow body.
   - It has no properties.
   - Async functions and generators get none.
+
+### Function summaries (semantic)
+
+A callable (`FunctionDeclaration`, `FunctionExpression`, `ArrowFunctionExpression`) whose every return is its
+parameter `i`, unchanged, or a falsy literal gets `"returnsParamOrFalsy": i` at the end of its `props` JSON. Without
+the summary the key is absent (also in every graph built before it), so a query that reads it is a no-op there:
+
+```cypher
+MATCH (c:CallExpression)-[k:CALLS]->(f)
+WHERE k.candidates = 1 AND f.props ENDS WITH ',"returnsParamOrFalsy":0}'
+```
+
+- Falsy literals: `null`, `undefined` (unshadowed), `void x`, `false`, `""`, `0`. A bare `return;` and falling off the
+  end count as `undefined`.
+- Followed: both branches of `?:`, both operands of `||` and `??`, the right side of `&&` (its left is only returned when
+  falsy), the last element of a comma sequence, parentheses. A concise arrow body is its return.
+- The parameter is a plain name (no default, pattern or rest) that nothing writes or redeclares, nested functions
+  included. A function that reads `arguments` (which aliases parameters in sloppy mode) or holds a direct `eval` gets
+  none, and neither do async functions and generators.
+- Exactly one parameter: `return c ? a : b` gets none, nor does a function that only returns falsy values.
+- It's a property, not a column: a column absent from older graphs would fail any query that names it.
 
 ## Layer dependencies
 
