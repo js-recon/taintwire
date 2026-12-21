@@ -2,6 +2,10 @@
 
 ## 0.2.0-alpha.10 - 2026-12-21
 
+### Security
+
+- Update the locked versions of `semver` and `vite` to address GHSA-rfgr-cjwv-66j6 and GHSA-p4f5-76q4-ffq7.
+
 ### Added
 
 - Record `returnsParamOrFalsy` in a function node's `props` when the function returns one unchanged parameter or a falsy value. Queries can use the zero-based parameter index to follow values through these helpers. Existing graphs remain readable.
