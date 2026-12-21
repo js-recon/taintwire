@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-alpha.10 - 2026-12-21
+
+### Added
+
+- Record `returnsParamOrFalsy` in a function node's `props` when the function returns one unchanged parameter or a falsy value. Queries can use the zero-based parameter index to follow values through these helpers. Existing graphs remain readable.
+
 ## 0.2.0-alpha.9 - 2026-12-13
 
 ### Security
