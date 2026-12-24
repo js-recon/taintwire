@@ -4,7 +4,17 @@ import { relMaps, SCOPE, SKIP_PROPS, type Edge, type Rel, type Row, type ScopeRo
 import { pushTo } from "./util.js";
 import { declared, ESM_DECLS, facts, isRef, OUTER_KEYS, scopeKind, scopeRow, VAR_SCOPES, type Facts } from "../semantics.js";
 
-const randomHex = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+// 8 random bytes a call, drawn in blocks: one getRandomValues() per node took a third of the walk.
+const pool = new Uint32Array(8192);
+let used = pool.length;
+const hex = (n: number) => n.toString(16).padStart(8, "0");
+const randomHex = () => {
+    if (used === pool.length) {
+        crypto.getRandomValues(pool);
+        used = 0;
+    }
+    return hex(pool[used++]) + hex(pool[used++]);
+};
 type Ref = { type: string; slug_ref: string };
 
 const scalar = (v: unknown): string | null => {
@@ -17,8 +27,9 @@ const scalar = (v: unknown): string | null => {
 /**
  * Walk every file's AST once: node rows, SON edges, scopes and DECLARES / IN_SCOPE, plus what the later passes resolve
  * (uses, value-flow facts, calls, members, assignments, returns, ESM syntax). With `parse`, `eval("<literal>")` is walked too.
+ * With `keepProps`, the other node types get `{}` in their `props` column.
  */
-export function walk(units: [Node, string][], parse?: (code: string) => Node) {
+export function walk(units: [Node, string][], parse?: (code: string) => Node, keepProps?: ReadonlySet<string>) {
     const ids = new Map<Node, string>();
     const idOf = (n: Node) => {
         let id = ids.get(n);
@@ -77,16 +88,17 @@ export function walk(units: [Node, string][], parse?: (code: string) => Node) {
         }
 
         const keys = CHILD_KEYS[node.type] ?? [];
+        const keep = !keepProps || keepProps.has(node.type);
         const props: Record<string, unknown> = {};
 
         for (const [k, v] of Object.entries(node)) {
             if (SKIP_PROPS.has(k)) continue;
             if (!keys.includes(k)) {
-                props[k] = v;
+                if (keep) props[k] = v;
                 continue;
             }
             // Child nodes become SON edges; the property keeps a slug reference to the child.
-            props[k] = Array.isArray(v) ? v.map(ref) : ref(v);
+            if (keep) props[k] = Array.isArray(v) ? v.map(ref) : ref(v);
             (Array.isArray(v) ? v : [v]).forEach((child, i) => {
                 if (!isNode(child)) return;
                 push("SON", node.type, child.type, { from: id, to: idOf(child), key: k, idx: Array.isArray(v) ? i : -1 });
@@ -157,7 +169,7 @@ export function walk(units: [Node, string][], parse?: (code: string) => Node) {
             name: typeof n.name === "string" ? n.name : null,
             value: scalar(n.value),
             operator: typeof n.operator === "string" ? n.operator : null,
-            props: JSON.stringify(props, (_, v) => (typeof v === "bigint" ? v.toString() : v)),
+            props: !keep ? "{}" : JSON.stringify(props, (_, v) => (typeof v === "bigint" ? v.toString() : v)),
             hash: hashOf(node),
         });
     }

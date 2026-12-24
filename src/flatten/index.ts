@@ -18,11 +18,12 @@ export function flatten(ast: Node, file: string) {
  * is the bundler's module registry (webpack 4/5 or Turbopack chunks) or, for classic scripts, the shared global scope, so a call into another chunk gets CALLS, ARGUMENT_TO and RETURNS_TO.
  * With `parse`, each `eval("<string literal>")` is parsed and walked as code in the eval's scope, as a virtual file
  * `<file>#eval@<offset>` listed in `evals` (webpack's `devtool: "eval"` builds put every module body in one).
+ * `keepProps`: the node types whose `props` column is wanted (default all); it's most of the rows' memory.
  * Also linked: ES-module chunks (Vite/Rollup/esbuild) through import/export. Passes, in order: walk, names,
  * registries, ESM, namespaces, calls (see each module); after names, each function's return summary (summary.ts).
  */
-export function flattenFiles(units: [Node, string][], { parse }: { parse?: (code: string) => Node } = {}) {
-    const w = walk(units, parse);
+export function flattenFiles(units: [Node, string][], { parse, keepProps }: { parse?: (code: string) => Node; keepProps?: ReadonlySet<string> } = {}) {
+    const w = walk(units, parse, keepProps);
     const n = resolveNames(w, units.map(([, file]) => file));
     summarizeReturns(w, n);
     const m = linkRegistries(w, n);
