@@ -79,3 +79,23 @@ test("an undeclared assignment (sloppy-mode implicit global) flows to reads of t
     expect(s.clean).toEqual(["location", 'r + "d"']);
     expect(Number(isGlobal[0].n)).toBe(2);
 });
+
+test("a CommonJS file's top-level names aren't page globals", async () => {
+    const linked = async (lib: string, ...more: string[]) => {
+        const g = await PookieGraph.open();
+        await g.addFiles([lib, "new Tool(1);", ...more].map((code, i) => ({ filename: `${i}.js`, code })));
+        const rows = await g.query(
+            "MATCH (u:Identifier)-[:REFERS_TO]->(d) WHERE u.file <> d.file RETURN u.name AS name"
+        );
+        await g.close();
+        return rows.some((r) => r.name === "Tool");
+    };
+    expect(await linked(`var Tool = require("tool");`)).toBe(false);
+    expect(await linked(`const Tool = window.Tool; module.exports = function(f){ return Tool(f) };`)).toBe(false);
+    expect(await linked(`function Tool(){} exports.Tool = Tool;`)).toBe(false);
+    // page scripts: a plain one, one that also works in Node, one whose wrapper gets `module`, one on a RequireJS page
+    expect(await linked(`var Tool = window.X;`)).toBe(true);
+    expect(await linked(`var Tool = 1; if (typeof module !== "undefined") module.exports = Tool;`)).toBe(true);
+    expect(await linked(`var Tool = (function(module){ module.exports = 1; return module })({});`)).toBe(true);
+    expect(await linked(`var Tool = require("tool");`, `var require = function(n){ return n };`)).toBe(true);
+});

@@ -17,8 +17,29 @@ export function resolveNames(w: Walk, files: string[] = []) {
     // shortcut: links top-level var/let/const/function only, not window.x = … property globals; add when a site needs it
     const order = new Map(files.map((file, i) => [file, i]));
     const globals = new Map<string, Node>();
+    // A CommonJS file (`require("x")`, `module.exports`, `exports.y` at its top level) is a module: its names are its own.
+    // Behind a test (`if (typeof module !== "undefined") module.exports = X`) the file is a page script as well, and a page
+    // that declares `require` itself (RequireJS) runs its callers as scripts.
+    const pageRequire = scopes.some((s) => s.kind === "global" && bindings.get(s.id!)?.has("require"));
+    const commonjs = new Set<string>();
+    for (const [use, op, scope] of uses) {
+        const name = (use as Node & { name: string }).name;
+        const moduleUse =
+            name === "require"
+                ? op.type === "CallExpression" && op.callee === use && op.arguments[0]?.type === "StringLiteral"
+                : op.type === "MemberExpression" &&
+                  op.object === use &&
+                  (name === "exports" ||
+                      (name === "module" && op.property.type === "Identifier" && op.property.name === "exports"));
+        if (!moduleUse || !scope || parentScope.get(scope) || bindings.get(scope)?.has(name)) continue;
+        if (name === "require" && pageRequire) continue;
+        let p = parentOf.get(op);
+        while (p && !/^(?:IfStatement|ConditionalExpression|LogicalExpression|TryStatement)$/.test(p.type))
+            p = parentOf.get(p);
+        if (!p) commonjs.add(scope);
+    }
     for (const s of scopes
-        .filter((s) => s.kind === "global" && order.has(s.file!))
+        .filter((s) => s.kind === "global" && order.has(s.file!) && !commonjs.has(s.id!))
         .sort((a, b) => order.get(a.file!)! - order.get(b.file!)!))
         for (const [name, decl] of bindings.get(s.id!) ?? []) globals.set(name, decl);
     // REFERS_TO: the nearest enclosing scope that binds the name, else another file's global. Unresolved names (host APIs) get no edge.
